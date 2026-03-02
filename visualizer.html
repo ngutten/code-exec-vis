@@ -1,0 +1,1471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Execution Path Visualizer</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600&family=DM+Sans:wght@400;500;700&display=swap');
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:#07070c;color:#c8c8d0;font-family:'DM Sans',sans-serif;overflow:hidden;height:100vh;width:100vw}
+  #bar{position:fixed;top:0;left:0;right:0;height:32px;background:rgba(10,10,18,0.95);border-bottom:1px solid rgba(80,80,120,0.2);display:flex;align-items:center;padding:0 14px;font:500 11px 'JetBrains Mono',monospace;z-index:100;gap:16px}
+  .st{color:#666}.st b{color:#aaa;font-weight:500}
+  #prog{position:fixed;top:32px;left:0;right:0;height:2px;background:#111;z-index:100}
+  #pf{height:100%;width:0%;background:linear-gradient(90deg,#818cf8,#e879f9);transition:width .15s}
+  canvas{position:fixed;top:34px;left:0;right:0;bottom:0;width:100%;height:calc(100vh - 34px);cursor:grab}
+  canvas:active{cursor:grabbing}
+  #tip{position:fixed;pointer-events:none;background:rgba(8,8,18,0.97);border:1px solid rgba(100,120,255,0.3);border-radius:5px;padding:8px 12px;font:400 10px/1.5 'JetBrains Mono',monospace;max-width:480px;display:none;z-index:200;box-shadow:0 4px 20px rgba(0,0,0,.6)}
+  #tip .fn{color:#818cf8;font-weight:600;font-size:12px}
+  #tip .cl{color:#c084fc;font-size:10px}
+  #tip .calls{color:#facc15;font-size:10px}
+  #tip .src{color:#64748b;white-space:pre;font-size:9px}
+  #ctrl{position:fixed;bottom:14px;right:14px;display:flex;gap:5px;z-index:100}
+  #ctrl button{background:rgba(20,20,38,.92);border:1px solid rgba(80,80,120,.3);color:#bbb;padding:5px 11px;border-radius:3px;font:400 10px 'JetBrains Mono',monospace;cursor:pointer}
+  #ctrl button:hover{border-color:rgba(129,140,248,.5);color:#fff}
+  #ctrl button.on{border-color:#818cf8;color:#818cf8}
+  #spd{position:fixed;bottom:14px;left:14px;display:flex;align-items:center;gap:8px;z-index:100;font:400 10px 'JetBrains Mono',monospace;color:#666}
+  #spd input{width:110px;accent-color:#818cf8}
+  #legend{position:fixed;top:44px;right:14px;font:400 9px 'JetBrains Mono',monospace;color:#555;z-index:100}
+  .leg{display:flex;align-items:center;gap:5px;margin:2px 0}
+  .sw{width:16px;height:2px;border-radius:1px}
+  #phase{position:fixed;top:44px;left:14px;font:600 13px 'JetBrains Mono',monospace;color:#818cf8;z-index:100;text-shadow:0 0 16px rgba(129,140,248,.3);transition:opacity .4s;opacity:0}
+  #phase.vis{opacity:1}
+  #mode{position:fixed;top:44px;left:50%;transform:translateX(-50%);font:500 10px 'JetBrains Mono',monospace;z-index:100;display:flex;gap:2px}
+  #mode span{padding:3px 10px;border-radius:3px;cursor:pointer;color:#666;border:1px solid transparent}
+  #mode span:hover{color:#aaa}
+  #mode span.sel{color:#818cf8;border-color:rgba(129,140,248,.3);background:rgba(129,140,248,.05)}
+  #zoomlevel{position:fixed;bottom:40px;left:14px;font:400 9px 'JetBrains Mono',monospace;color:#555;z-index:100}
+</style>
+</head>
+<body>
+<div id="bar">
+  <span style="color:#818cf8;font-weight:600">⬡ ExecViz</span>
+  <span class="st" id="sconn" style="display:none">●</span>
+  <span class="st">events <b id="se">0</b>/<b id="st2">0</b></span>
+  <span class="st">nodes <b id="sn">0</b></span>
+  <span class="st">t=<b id="stm">0.000</b>s</span>
+  <span class="st" id="sph"></span>
+</div>
+<div id="prog"><div id="pf"></div></div>
+<canvas id="c"></canvas>
+<div id="tip"></div>
+<div id="phase"></div>
+<div id="mode">
+  <span class="sel" onclick="setMode('replay')">Replay</span>
+  <span onclick="setMode('live')">Live (ws://8765)</span>
+</div>
+<div id="legend">
+  <div class="leg"><div class="sw" style="background:#818cf8"></div> call</div>
+  <div class="leg"><div class="sw" style="background:#4ade80"></div> return</div>
+  <div class="leg"><div class="sw" style="background:#e879f9"></div> recursion</div>
+  <div class="leg"><div class="sw" style="background:rgba(250,204,21,0.5);border:1px dashed rgba(250,204,21,0.6)"></div> flash (1-shot)</div>
+</div>
+<div id="ctrl">
+  <button onclick="restart()">↺</button>
+  <button onclick="togglePause()" id="bp">⏸</button>
+  <button onclick="toggleLayout()" id="bl" class="on">⚡ Dynamic</button>
+  <button onclick="toggleEdges()" id="be" class="on">Edges</button>
+  <button onclick="toggleFlashes()" id="bf" class="on">⚡ Flashes</button>
+  <button onclick="resetCam()">⊞</button>
+</div>
+<div id="objfilter" style="position:fixed;bottom:40px;right:14px;z-index:100;font:400 10px 'JetBrains Mono',monospace;color:#888;display:flex;align-items:center;gap:6px">
+  <span>Object flow:</span>
+  <select id="objsel" onchange="setObjFilter(this.value)" style="background:rgba(20,20,38,.92);border:1px solid rgba(80,80,120,.3);color:#bbb;padding:3px 8px;border-radius:3px;font:400 10px 'JetBrains Mono',monospace;cursor:pointer;max-width:160px">
+    <option value="">all</option>
+  </select>
+  <span id="fmode_methods" onclick="setFilterMode('methods')" style="padding:2px 7px;border-radius:3px;cursor:pointer;color:#818cf8;border:1px solid rgba(129,140,248,.3);background:rgba(129,140,248,.05)">methods of</span>
+  <span id="fmode_flows" onclick="setFilterMode('flows')" style="padding:2px 7px;border-radius:3px;cursor:pointer;color:#666;border:1px solid transparent">flows through</span>
+</div>
+<div id="spd">
+  <span>Speed</span>
+  <input type="range" id="ss" min="-0.5" max="3.5" step="0.02" value="1.0">
+  <span id="sl">10x</span>
+</div>
+<div id="zoomlevel"></div>
+
+<script>
+let TRACE_DATA = null;
+
+// ===== SEMANTIC ZOOM LEVELS =====
+// zoom > METHOD_THRESH: show individual methods, faint class outlines
+// METHOD_THRESH > zoom > CLASS_THRESH: show classes as aggregate nodes
+// zoom < CLASS_THRESH: show files as aggregate nodes
+const METHOD_THRESH = 0.56;
+const CLASS_THRESH = 0.375;
+
+const S = {
+  mode: 'replay', paused: false, dynLayout: true, showEdges: true,
+  speed: 10,
+  fileGroups: [], classGroups: [], nodes: [], nodeMap: {},
+  edges: [], edgeMap: {},
+  events: [], eventIdx: 0,
+  callStack: [], recursiveFuncs: new Set(),
+  totalEvents: 0, lastT: 0, currentPhase: '',
+  particles: [], nodeGlow: {},
+  // Aggregate glow for semantic zoom
+  classGlow: {},  // cgIdx -> intensity
+  fileGlow: {},   // fgIdx -> intensity
+  // Flash trails: low-frequency edges shown as persistent skeleton
+  flashEdges: {},    // edgeIdx -> {firstT, lastT, count, path:[fk...]}
+  showFlashes: true,
+  flashThreshold: 5, // edges with weight <= this count as "flashes"
+  hoverFlash: -1,    // edge index of hovered flash trail
+  // Object flow filter: restrict view to calls involving a chosen class
+  objFilter: null,       // null or class name string
+  objFilterMode: 'methods', // 'methods' = methods-of, 'flows' = flows-through
+  objClasses: new Set(), // all class names seen via self_type
+  selfTypeMap: {},       // nodeIdx -> Set of class names seen as self
+  argTypeMap: {},        // edgeIdx -> Set of class names passed as arguments
+  cx: 0, cy: 0, zoom: 1,
+  drag: false, dx0: 0, dy0: 0, cx0: 0, cy0: 0,
+  mx: 0, my: 0, hoverNode: -1, hoverClass: -1, hoverFile: -1,
+  ws: null, wsConnected: false,
+  _liveHierarchy: {},
+};
+
+// ===== BUILD HIERARCHICAL GRAPH =====
+function buildGraph(data) {
+  const funcHits = data.func_hits || {};
+  const callGraph = data.call_graph || {};
+  const hierarchy = data.hierarchy || {};
+  const sourceMap = data.source_map || {};
+  const structure = data.structure || {};
+  const maxHits = Math.max(...Object.values(funcHits), 1);
+  let nodeIdx = 0;
+
+  const fileNames = Object.keys(hierarchy);
+  if (fileNames.length === 0) {
+    const fks = new Set();
+    for (const k of Object.keys(funcHits)) fks.add(k.split('::')[0]);
+    for (const k of Object.keys(callGraph)) fks.add(k.split('::')[0]);
+    for (const [_, targets] of Object.entries(callGraph))
+      for (const t of Object.keys(targets)) fks.add(t.split('::')[0]);
+    for (const f of fks)
+      hierarchy[f] = { classes: [], standalone_funcs: [], method_owners: {} };
+    fileNames.push(...Object.keys(hierarchy));
+  }
+
+  for (let fi = 0; fi < fileNames.length; fi++) {
+    const fname = fileNames[fi];
+    const shortFile = fname.split('/').pop();
+    const h = hierarchy[fname] || { classes: [], standalone_funcs: [], method_owners: {} };
+    const lines = sourceMap[fname] || [];
+    const fgIdx = S.fileGroups.length;
+    S.fileGroups.push({
+      id: fname, name: shortFile, cx: 0, cy: 0, vx: 0, vy: 0,
+      children: [], radius: 100,
+    });
+
+    for (const cls of h.classes) {
+      const cgIdx = S.classGroups.length;
+      S.classGroups.push({
+        id: `${fname}::${cls.name}`, name: cls.name, fileIdx: fgIdx,
+        cx: 0, cy: 0, children: [], radius: 40,
+      });
+      S.fileGroups[fgIdx].children.push({ type: 'class', idx: cgIdx });
+
+      for (const methodName of cls.methods) {
+        const qualName = `${cls.name}.${methodName}`;
+        const funcKey = `${fname}::${qualName}`;
+        const hits = funcHits[funcKey] || 0;
+        const logHits = hits > 0 ? Math.log10(hits + 1) : 0.3;
+        const maxLog = Math.log10(maxHits + 1);
+        const radius = 8 + (logHits / maxLog) * 28;
+        S.nodeMap[funcKey] = nodeIdx;
+        S.nodes.push({
+          id: funcKey, name: methodName, displayName: `${cls.name}.${methodName}`,
+          x: 0, y: 0, vx: 0, vy: 0, radius, hits, mass: 1 + logHits * 2,
+          fileIdx: fgIdx, classIdx: cgIdx, srcLines: [], shortFile,
+        });
+        S.classGroups[cgIdx].children.push(nodeIdx);
+        nodeIdx++;
+      }
+    }
+
+    const methodQuals = new Set();
+    for (const cls of h.classes) for (const m of cls.methods) methodQuals.add(`${cls.name}.${m}`);
+    const standalones = new Set(h.standalone_funcs || []);
+    const allKeys = Object.keys(funcHits).filter(k => k.startsWith(fname + '::'));
+    for (const fk of allKeys) {
+      const qn = fk.split('::')[1];
+      if (!methodQuals.has(qn)) standalones.add(qn);
+    }
+
+    // Separate ClassName.<body> nodes — they belong in their class group
+    const classBodyNames = new Set();
+    for (const funcName of standalones) {
+      if (funcName.endsWith('.<body>')) {
+        const className = funcName.slice(0, -7); // strip '.<body>'
+        // Find or skip if class doesn't exist
+        const cgIdx = S.classGroups.findIndex(cg => cg.id === `${fname}::${className}`);
+        if (cgIdx >= 0) {
+          classBodyNames.add(funcName);
+          const funcKey = `${fname}::${funcName}`;
+          const hits = funcHits[funcKey] || 0;
+          const logHits = hits > 0 ? Math.log10(hits + 1) : 0.3;
+          const maxLog = Math.log10(maxHits + 1);
+          const radius = 6 + (logHits / maxLog) * 20;
+          S.nodeMap[funcKey] = nodeIdx;
+          S.nodes.push({
+            id: funcKey, name: '<body>', displayName: `${className}.<body>`,
+            x: 0, y: 0, vx: 0, vy: 0, radius, hits, mass: 1 + logHits * 2,
+            fileIdx: fgIdx, classIdx: cgIdx, srcLines: [], shortFile,
+            isBody: true,
+          });
+          S.classGroups[cgIdx].children.push(nodeIdx);
+          nodeIdx++;
+        }
+      }
+    }
+
+    for (const funcName of standalones) {
+      if (classBodyNames.has(funcName)) continue; // already placed in class group
+      const funcKey = `${fname}::${funcName}`;
+      const hits = funcHits[funcKey] || 0;
+      const logHits = hits > 0 ? Math.log10(hits + 1) : 0.3;
+      const maxLog = Math.log10(maxHits + 1);
+      const radius = funcName === '<module>' ? 6 + (logHits / maxLog) * 16 : 8 + (logHits / maxLog) * 28;
+      S.nodeMap[funcKey] = nodeIdx;
+      S.nodes.push({
+        id: funcKey, name: funcName, displayName: funcName === '<module>' ? `⬡ ${shortFile}` : funcName,
+        x: 0, y: 0, vx: 0, vy: 0, radius, hits, mass: 1 + logHits * 2,
+        fileIdx: fgIdx, classIdx: -1, srcLines: [], shortFile,
+        isModule: funcName === '<module>',
+      });
+      S.fileGroups[fgIdx].children.push({ type: 'func', idx: nodeIdx });
+      nodeIdx++;
+    }
+  }
+
+  for (const [caller, targets] of Object.entries(callGraph)) {
+    for (const [target, count] of Object.entries(targets)) {
+      const si = S.nodeMap[caller], di = S.nodeMap[target];
+      if (si === undefined || di === undefined) continue;
+      const ei = S.edges.length;
+      S.edgeMap[`${si}->${di}`] = ei;
+      S.edges.push({ src: si, dst: di, weight: count, recentWeight: 0, logWeight: Math.log10(count + 1) });
+      // Pre-mark flash edges from static data
+      if (count <= S.flashThreshold) {
+        S.flashEdges[ei] = {firstT: 0, lastT: 0, count};
+      }
+    }
+  }
+
+  // Populate selfTypeMap from hierarchy (static class membership)
+  for (const fname of fileNames) {
+    const h = hierarchy[fname] || {};
+    for (const cls of (h.classes || [])) {
+      for (const methodName of (cls.methods || [])) {
+        const fk = `${fname}::${cls.name}.${methodName}`;
+        const ni = S.nodeMap[fk];
+        if (ni !== undefined) {
+          if (!S.selfTypeMap[ni]) S.selfTypeMap[ni] = new Set();
+          S.selfTypeMap[ni].add(cls.name);
+          S.objClasses.add(cls.name);
+        }
+      }
+    }
+  }
+  // Propagate class types along call edges: if A calls B and B has class X,
+  // the edge A→B will pass the filter for X (via edgePassesFilter checking
+  // either endpoint). No need to tag A itself — that would over-tag
+  // orchestrator functions that touch many classes.
+
+  // Initial positions
+  const fStep = (2 * Math.PI) / Math.max(S.fileGroups.length, 1);
+  for (let fi = 0; fi < S.fileGroups.length; fi++) {
+    const fg = S.fileGroups[fi];
+    const a = fi * fStep;
+    const d = S.fileGroups.length > 1 ? 400 : 0;
+    fg.cx = Math.cos(a) * d; fg.cy = Math.sin(a) * d;
+    let ci = 0;
+    for (const child of fg.children) {
+      const ca = a + (ci / Math.max(fg.children.length, 1) - 0.5) * 1.5;
+      const cd = 60 + Math.random() * 80; ci++;
+      if (child.type === 'class') {
+        const cg = S.classGroups[child.idx];
+        cg.cx = fg.cx + Math.cos(ca) * cd; cg.cy = fg.cy + Math.sin(ca) * cd;
+        for (let mi = 0; mi < cg.children.length; mi++) {
+          const n = S.nodes[cg.children[mi]];
+          const ma = ca + (mi / Math.max(cg.children.length, 1) - 0.5) * 0.8;
+          n.x = cg.cx + Math.cos(ma) * 15; n.y = cg.cy + Math.sin(ma) * 15;
+        }
+      } else {
+        const n = S.nodes[child.idx];
+        n.x = fg.cx + Math.cos(ca) * cd; n.y = fg.cy + Math.sin(ca) * cd;
+      }
+    }
+  }
+
+  if (data.events?.length > 0) {
+    S.events = Array.isArray(data.events[0])
+      ? data.events.map(e => ({ t:e[0], ev:['line','call','return'][e[1]], f:data.files[e[2]], l:e[3], fn:data.funcs[e[4]], fk:`${data.files[e[2]]}::${data.funcs[e[4]]}` }))
+      : data.events.map(e => ({...e, fk:`${e.f}::${e.fn}`}));
+  }
+  S.totalEvents = S.events.length;
+  if (data.hierarchy) Object.assign(S._liveHierarchy, data.hierarchy);
+}
+
+// ===== FORCE LAYOUT =====
+function layoutStep(dt) {
+  const nodes = S.nodes, edges = S.edges, N = nodes.length;
+  if (N === 0) return;
+
+  const BASE_REP = 3000;     // base repulsion (scaled by node radius)
+  const EDGE_K = 0.0004;
+  const REC_BOOST = 0.008;
+  const CGRAV = 0.001;
+  const DAMP = 0.82;
+  const MAXF = 40;
+  const SURFACE_K = 0.04;    // surface tension spring constant
+  const SURFACE_EXP = 2.5;   // how sharply surface tension ramps outside boundary
+  const MIN_RADIUS = 3;      // cold nodes shrink to this
+  const RADIUS_DECAY = 0.997; // how fast cold nodes shrink per step
+
+  // --- Activity-dependent node sizing ---
+  // Nodes with recent glow keep their size; others slowly shrink
+  for (let i = 0; i < N; i++) {
+    const glow = S.nodeGlow[i] || 0;
+    if (glow < 0.05) {
+      // Shrink toward minimum, but never below a base related to total hits
+      const baseRadius = nodes[i].hits > 0 ? 4 + Math.log10(nodes[i].hits + 1) * 3 : MIN_RADIUS;
+      nodes[i].radius = Math.max(baseRadius, nodes[i].radius * RADIUS_DECAY);
+    }
+    // Mass tracks radius so hot nodes push harder
+    nodes[i].mass = 0.5 + (nodes[i].radius / 5);
+  }
+
+  // --- Node-node repulsion (scales with BOTH nodes' radii) ---
+  for (let i = 0; i < N; i++) {
+    let fx = 0, fy = 0;
+    for (let j = 0; j < N; j++) {
+      if (i === j) continue;
+      const dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y;
+      let d2 = dx*dx + dy*dy; if (d2 < 4) d2 = 4;
+      // Repulsion proportional to product of radii (big nodes need more space)
+      const rProd = nodes[i].radius * nodes[j].radius;
+      const f = BASE_REP * (rProd / 100) / d2;
+      const d = Math.sqrt(d2);
+      fx += (dx/d)*f; fy += (dy/d)*f;
+    }
+    // Center gravity
+    fx -= nodes[i].x * CGRAV * nodes[i].mass;
+    fy -= nodes[i].y * CGRAV * nodes[i].mass;
+    const fm = Math.sqrt(fx*fx+fy*fy);
+    if (fm > MAXF) { fx=fx/fm*MAXF; fy=fy/fm*MAXF; }
+    nodes[i].vx = (nodes[i].vx + fx*dt) * DAMP;
+    nodes[i].vy = (nodes[i].vy + fy*dt) * DAMP;
+  }
+
+  // --- Edge attraction ---
+  for (const e of edges) {
+    const a = nodes[e.src], b = nodes[e.dst];
+    const dx = b.x-a.x, dy = b.y-a.y, d = Math.sqrt(dx*dx+dy*dy)+0.01;
+    const ideal = 60 + 180/(1+e.logWeight);
+    const k = EDGE_K * e.logWeight * (1 + e.recentWeight * REC_BOOST);
+    const f = k * (d - ideal);
+    a.vx += (dx/d)*f*dt; a.vy += (dy/d)*f*dt;
+    b.vx -= (dx/d)*f*dt; b.vy -= (dy/d)*f*dt;
+  }
+
+  // --- Cross-boundary repulsion ---
+  // Classes repel nodes that don't belong to them (creates margins)
+  const CLASS_BOUNDARY_REP = 800;
+  for (const cg of S.classGroups) {
+    if (cg.children.length === 0) continue;
+    const memberSet = new Set(cg.children);
+    for (let i = 0; i < N; i++) {
+      if (memberSet.has(i)) continue;
+      const dx = nodes[i].x - cg.cx, dy = nodes[i].y - cg.cy;
+      let d2 = dx*dx + dy*dy; if (d2 < 1) d2 = 1;
+      const d = Math.sqrt(d2);
+      // Only repel if the node is close to or inside the class boundary
+      const penetration = cg.radius + nodes[i].radius + 15 - d;
+      if (penetration > 0) {
+        const f = CLASS_BOUNDARY_REP * penetration / (d * cg.radius);
+        nodes[i].vx += (dx/d) * f * dt;
+        nodes[i].vy += (dy/d) * f * dt;
+        // Also push the class members slightly away (Newton's 3rd)
+        const pushBack = f * 0.3 / cg.children.length;
+        for (const ni of cg.children) {
+          nodes[ni].vx -= (dx/d) * pushBack * dt;
+          nodes[ni].vy -= (dy/d) * pushBack * dt;
+        }
+      }
+    }
+  }
+
+  // File groups repel non-member classes and standalone nodes
+  const FILE_BOUNDARY_REP = 400;
+  for (let fi = 0; fi < S.fileGroups.length; fi++) {
+    const fg = S.fileGroups[fi];
+    if (fg.children.length === 0) continue;
+    // Collect all node indices belonging to this file
+    const memberNodes = new Set();
+    for (const ch of fg.children) {
+      if (ch.type === 'class') {
+        for (const ni of S.classGroups[ch.idx].children) memberNodes.add(ni);
+      } else {
+        memberNodes.add(ch.idx);
+      }
+    }
+    for (let i = 0; i < N; i++) {
+      if (memberNodes.has(i)) continue;
+      const dx = nodes[i].x - fg.cx, dy = nodes[i].y - fg.cy;
+      let d2 = dx*dx + dy*dy; if (d2 < 1) d2 = 1;
+      const d = Math.sqrt(d2);
+      const penetration = fg.radius + nodes[i].radius + 20 - d;
+      if (penetration > 0) {
+        const f = FILE_BOUNDARY_REP * penetration / (d * fg.radius);
+        nodes[i].vx += (dx/d) * f * dt;
+        nodes[i].vy += (dy/d) * f * dt;
+      }
+    }
+  }
+
+  // --- Integrate ---
+  for (const n of nodes) { if (!n.pinned) { n.x += n.vx; n.y += n.vy; } }
+
+  // --- Class: activity-weighted centroid + surface tension ---
+  for (const cg of S.classGroups) {
+    if (cg.children.length === 0) continue;
+
+    // Activity-weighted centroid: weight = glow + log(hits+1)
+    let wx = 0, wy = 0, wTotal = 0;
+    for (const ni of cg.children) {
+      const glow = S.nodeGlow[ni] || 0;
+      const w = 0.1 + glow * 5 + Math.log10(nodes[ni].hits + 1);
+      wx += nodes[ni].x * w;
+      wy += nodes[ni].y * w;
+      wTotal += w;
+    }
+    cg.cx = wx / wTotal;
+    cg.cy = wy / wTotal;
+
+    // Compute enclosing radius (covers all methods)
+    let maxR = 0;
+    for (const ni of cg.children) {
+      const dx = nodes[ni].x - cg.cx, dy = nodes[ni].y - cg.cy;
+      maxR = Math.max(maxR, Math.sqrt(dx*dx + dy*dy) + nodes[ni].radius);
+    }
+    cg.radius = maxR + 8;
+
+    // Surface tension: pull methods back toward centroid,
+    // but ONLY if they're outside the "natural" radius AND have low activity.
+    // High-activity methods can stretch the boundary freely.
+    const naturalRadius = Math.max(30, cg.radius * 0.6);
+    for (const ni of cg.children) {
+      const glow = S.nodeGlow[ni] || 0;
+      const activity = glow + Math.min(1, nodes[ni].hits / 100);
+      const dx = nodes[ni].x - cg.cx;
+      const dy = nodes[ni].y - cg.cy;
+      const d = Math.sqrt(dx*dx + dy*dy);
+
+      if (d > naturalRadius) {
+        // How far outside the natural boundary
+        const overshoot = (d - naturalRadius) / (naturalRadius + 1);
+        // Surface tension: strong for inactive methods, weak for active ones
+        const activityDamper = 1.0 / (1 + activity * 3);
+        const pull = SURFACE_K * Math.pow(overshoot, SURFACE_EXP) * activityDamper;
+        nodes[ni].vx -= (dx/d) * pull;
+        nodes[ni].vy -= (dy/d) * pull;
+      }
+    }
+  }
+
+  // --- File group centroids (activity-weighted) ---
+  for (const fg of S.fileGroups) {
+    let wx=0, wy=0, wTotal=0;
+    for (const ch of fg.children) {
+      let px, py, w;
+      if (ch.type==='class') {
+        const g = S.classGroups[ch.idx];
+        px = g.cx; py = g.cy;
+        w = 0.1 + (S.classGlow[ch.idx] || 0) * 3 + Math.log10(getClassAggHits(ch.idx) + 1);
+      } else {
+        const n = nodes[ch.idx];
+        px = n.x; py = n.y;
+        w = 0.1 + (S.nodeGlow[ch.idx] || 0) * 3 + Math.log10(n.hits + 1);
+      }
+      wx += px * w; wy += py * w; wTotal += w;
+    }
+    if (wTotal > 0) { fg.cx = wx/wTotal; fg.cy = wy/wTotal; }
+    let maxR = 0;
+    for (const ch of fg.children) {
+      let px, py, pr;
+      if (ch.type==='class') { const g=S.classGroups[ch.idx]; px=g.cx;py=g.cy;pr=g.radius; }
+      else { const n=nodes[ch.idx]; px=n.x;py=n.y;pr=n.radius; }
+      maxR = Math.max(maxR, Math.sqrt((px-fg.cx)**2+(py-fg.cy)**2)+pr);
+    }
+    fg.radius = maxR + 15;
+  }
+
+  // --- Decay ---
+  for (const e of edges) e.recentWeight *= 0.994;
+  for (const k in S.nodeGlow) { S.nodeGlow[k]*=0.97; if(S.nodeGlow[k]<0.01) delete S.nodeGlow[k]; }
+  for (const k in S.classGlow) { S.classGlow[k]*=0.97; if(S.classGlow[k]<0.01) delete S.classGlow[k]; }
+  for (const k in S.fileGlow) { S.fileGlow[k]*=0.97; if(S.fileGlow[k]<0.01) delete S.fileGlow[k]; }
+}
+
+// ===== INCREMENTAL GRAPH BUILDING =====
+function ensureFileGroup(filename) {
+  const ex = S.fileGroups.find(fg => fg.id === filename);
+  if (ex) return S.fileGroups.indexOf(ex);
+  const a = S.fileGroups.length * 2.3, d = S.fileGroups.length > 0 ? 400 : 0;
+  S.fileGroups.push({ id: filename, name: filename.split('/').pop(),
+    cx: Math.cos(a)*d, cy: Math.sin(a)*d, vx:0, vy:0, children:[], radius:100 });
+  return S.fileGroups.length - 1;
+}
+function ensureClassGroup(filename, className, fgIdx) {
+  const id = `${filename}::${className}`;
+  const ex = S.classGroups.find(cg => cg.id === id);
+  if (ex) return S.classGroups.indexOf(ex);
+  const fg = S.fileGroups[fgIdx], a = Math.random()*Math.PI*2;
+  const cgIdx = S.classGroups.length;
+  S.classGroups.push({ id, name: className, fileIdx: fgIdx,
+    cx: fg.cx+Math.cos(a)*60, cy: fg.cy+Math.sin(a)*60, children:[], radius:40 });
+  fg.children.push({ type:'class', idx:cgIdx });
+  return cgIdx;
+}
+function ensureNode(fk, ev) {
+  if (S.nodeMap[fk] !== undefined) return S.nodeMap[fk];
+  const [filename, qualName] = fk.split('::');
+  const fgIdx = ensureFileGroup(filename);
+  const fg = S.fileGroups[fgIdx];
+  let classIdx = -1, displayName = qualName, isModule = false, isBody = false;
+  const shortFile = filename.split('/').pop();
+
+  if (qualName === '<module>') {
+    // Module-level entry point
+    isModule = true;
+    displayName = `⬡ ${shortFile}`;
+  } else if (qualName.endsWith('.<body>')) {
+    // Class body execution
+    isBody = true;
+    const className = qualName.slice(0, -7);
+    classIdx = ensureClassGroup(filename, className, fgIdx);
+    displayName = `${className}.<body>`;
+  } else {
+    const h = S._liveHierarchy[filename];
+    if (h) { for (const [mk,cn] of Object.entries(h.method_owners||{})) { if(qualName===mk){classIdx=ensureClassGroup(filename,cn,fgIdx);break;} } }
+    if (classIdx<0 && qualName.includes('.')) { const p=qualName.split('.'); if(p.length===2&&p[0][0]===p[0][0].toUpperCase()) classIdx=ensureClassGroup(filename,p[0],fgIdx); }
+  }
+
+  const pcx = classIdx>=0 ? S.classGroups[classIdx].cx : fg.cx;
+  const pcy = classIdx>=0 ? S.classGroups[classIdx].cy : fg.cy;
+  const a=Math.random()*Math.PI*2, d=20+Math.random()*30;
+  const ni = S.nodes.length;
+  S.nodeMap[fk] = ni;
+  S.nodes.push({ id:fk, name:qualName.split('.').pop()||qualName, displayName,
+    x:pcx+Math.cos(a)*d, y:pcy+Math.sin(a)*d, vx:0,vy:0,
+    radius: isModule ? 8 : isBody ? 8 : 12,
+    hits:0, mass:1, fileIdx:fgIdx, classIdx, srcLines:[], shortFile,
+    isModule, isBody });
+  if (classIdx>=0) S.classGroups[classIdx].children.push(ni);
+  else fg.children.push({type:'func',idx:ni});
+  document.getElementById('sn').textContent = S.nodes.length;
+  return ni;
+}
+function ensureEdge(si,di) {
+  const ek=`${si}->${di}`;
+  if (S.edgeMap[ek]!==undefined) return S.edgeMap[ek];
+  const ei=S.edges.length;
+  S.edgeMap[ek]=ei;
+  S.edges.push({src:si,dst:di,weight:0,recentWeight:0,logWeight:0.3});
+  return ei;
+}
+
+// ===== EVENT PROCESSING =====
+function processEvents(dt) {
+  if (S.paused || S.eventIdx >= S.events.length) return;
+  const n = Math.max(1, Math.round(500 * S.speed * dt));
+  for (let i = 0; i < n && S.eventIdx < S.events.length; i++) {
+    const ev = S.events[S.eventIdx++];
+
+    // self_type events have a bogus fk (class name, not method qualname);
+    // handle them separately without creating a spurious node.
+    // Only tag the method itself — NOT the caller, to avoid over-tagging
+    // orchestrator functions that call methods on many different classes.
+    if (ev.ev === 'self_type') {
+      const cls = ev.fn;
+      if (cls && cls !== 'None') {
+        S.objClasses.add(cls);
+        const curFk = S.callStack.length > 0 ? S.callStack[S.callStack.length-1] : null;
+        const targetNi = curFk !== null ? S.nodeMap[curFk] : undefined;
+        if (targetNi !== undefined) {
+          if (!S.selfTypeMap[targetNi]) S.selfTypeMap[targetNi] = new Set();
+          S.selfTypeMap[targetNi].add(cls);
+        }
+      }
+      S.lastT = ev.t;
+      continue;
+    }
+
+    // arg_type events: fn field is "qualname|ClassName". Attach to the
+    // caller→callee edge so "flows through" mode can filter by it.
+    if (ev.ev === 'arg_type') {
+      const parts = ev.fn.split('|');
+      if (parts.length === 2) {
+        const [qualName, argCls] = parts;
+        S.objClasses.add(argCls);
+        // Find the callee node and the edge from caller to it
+        const calleeFk = `${ev.f}::${qualName}`;
+        const calleeNi = S.nodeMap[calleeFk];
+        const callerFk = S.callStack.length > 0 ? S.callStack[S.callStack.length-1] : null;
+        // The callee should be on the stack (arg_type fires right after call)
+        // so the caller is one level below
+        let edgeCallerFk = null;
+        for (let si = S.callStack.length - 1; si >= 0; si--) {
+          if (S.callStack[si] === calleeFk && si > 0) {
+            edgeCallerFk = S.callStack[si - 1];
+            break;
+          }
+        }
+        if (edgeCallerFk && calleeNi !== undefined) {
+          const callerNi = S.nodeMap[edgeCallerFk];
+          if (callerNi !== undefined) {
+            const ek = `${callerNi}->${calleeNi}`;
+            const ei = S.edgeMap[ek];
+            if (ei !== undefined) {
+              if (!S.argTypeMap[ei]) S.argTypeMap[ei] = new Set();
+              S.argTypeMap[ei].add(argCls);
+            }
+          }
+        }
+      }
+      S.lastT = ev.t;
+      continue;
+    }
+
+    const ni = ensureNode(ev.fk, ev);
+    const node = S.nodes[ni];
+
+    if (ev.ev === 'call') {
+      node.hits++;
+      const lh = Math.log10(node.hits+1);
+      node.radius = 8 + lh * 6; node.mass = 1 + lh * 2;
+    }
+    // Propagate glow to class and file
+    if (node.classIdx >= 0) S.classGlow[node.classIdx] = Math.min((S.classGlow[node.classIdx]||0)+0.15, 3);
+    S.fileGlow[node.fileIdx] = Math.min((S.fileGlow[node.fileIdx]||0)+0.05, 3);
+
+    if (ev.ev === 'call' && ev.fn.startsWith('run_')) {
+      S.currentPhase = ev.fn.replace('run_','').replace(/_/g,' ');
+      const el=document.getElementById('phase');
+      el.textContent=S.currentPhase; el.classList.add('vis');
+      clearTimeout(el._t); el._t=setTimeout(()=>el.classList.remove('vis'),2500);
+    }
+    let pType = 'line';
+    if (ev.ev === 'call') {
+      pType = 'call';
+      const callerFk = S.callStack.length > 0 ? S.callStack[S.callStack.length-1] : null;
+      if (S.callStack.includes(ev.fk)) { pType='recursion'; S.recursiveFuncs.add(ev.fk); }
+      S.callStack.push(ev.fk);
+      if (callerFk) {
+        const ci = ensureNode(callerFk, ev);
+        const ei = ensureEdge(ci, ni);
+        S.edges[ei].weight++; S.edges[ei].logWeight = Math.log10(S.edges[ei].weight+1);
+        S.edges[ei].recentWeight += 5;
+        S.particles.push({ei, pos:0, age:0, maxAge:1.2+Math.random()*0.5, type:pType, speed:0.7+Math.random()*0.5});
+        // Track flash edges (low-frequency traversals)
+        if (S.edges[ei].weight <= S.flashThreshold) {
+          if (!S.flashEdges[ei]) S.flashEdges[ei] = {firstT: ev.t, count:0, path:[]};
+          S.flashEdges[ei].lastT = ev.t;
+          S.flashEdges[ei].count = S.edges[ei].weight;
+        } else {
+          // Graduated out of flash status
+          delete S.flashEdges[ei];
+        }
+      }
+      S.nodeGlow[ni] = Math.min((S.nodeGlow[ni]||0)+0.6, 3);
+    } else if (ev.ev === 'return') {
+      S.callStack.pop();
+      const rt = S.callStack.length>0 ? S.callStack[S.callStack.length-1] : null;
+      if (rt) { const ri=ensureNode(rt,ev); const ek=`${ri}->${ni}`; const ei=S.edgeMap[ek];
+        if(ei!==undefined) S.particles.push({ei,pos:1,age:0,maxAge:0.8,type:'return',speed:-0.5}); }
+    } else {
+      S.nodeGlow[ni] = Math.min((S.nodeGlow[ni]||0)+0.04, 3);
+    }
+    S.lastT = ev.t;
+  }
+  for (let i=S.particles.length-1;i>=0;i--) {
+    const p=S.particles[i]; p.age+=dt; p.pos+=p.speed*dt;
+    if (p.age>p.maxAge||p.pos>1.3||p.pos<-0.3) S.particles.splice(i,1);
+  }
+  if (S.particles.length>3000) S.particles.splice(0,S.particles.length-3000);
+}
+
+// ===== AGGREGATE COMPUTATIONS FOR SEMANTIC ZOOM =====
+function getClassAggHits(cgIdx) {
+  let h = 0;
+  for (const ni of S.classGroups[cgIdx].children) h += S.nodes[ni].hits;
+  return h;
+}
+function getFileAggHits(fgIdx) {
+  let h = 0;
+  for (const ch of S.fileGroups[fgIdx].children) {
+    if (ch.type === 'class') h += getClassAggHits(ch.idx);
+    else h += S.nodes[ch.idx].hits;
+  }
+  return h;
+}
+// Get aggregate edges between two classes
+function classEdgeWeight(cgA, cgB) {
+  let w = 0, rw = 0;
+  const setA = new Set(S.classGroups[cgA].children);
+  const setB = new Set(S.classGroups[cgB].children);
+  for (const e of S.edges) {
+    if ((setA.has(e.src)&&setB.has(e.dst))||(setB.has(e.src)&&setA.has(e.dst))) {
+      w += e.weight; rw += e.recentWeight;
+    }
+  }
+  return { w, rw };
+}
+
+// ===== RENDERING =====
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+function resize() { canvas.width=canvas.clientWidth*devicePixelRatio; canvas.height=canvas.clientHeight*devicePixelRatio; }
+resize(); window.addEventListener('resize', resize);
+function s2w(sx,sy) { const cw=canvas.width/devicePixelRatio,ch=canvas.height/devicePixelRatio; return {x:(sx-cw/2)/S.zoom+S.cx,y:(sy-ch/2)/S.zoom+S.cy}; }
+
+const PCOL = {call:'129,140,248', return:'74,222,128', recursion:'232,121,249', line:'148,163,184'};
+
+function render() {
+  const pr=devicePixelRatio, cw=canvas.width/pr, ch=canvas.height/pr;
+  const z = S.zoom;
+  ctx.setTransform(pr,0,0,pr,0,0);
+  ctx.clearRect(0,0,cw,ch);
+  ctx.fillStyle='#07070c'; ctx.fillRect(0,0,cw,ch);
+
+  ctx.save();
+  ctx.translate(cw/2,ch/2);
+  ctx.scale(z,z);
+  ctx.translate(-S.cx,-S.cy);
+
+  // Determine zoom level
+  const showMethods = z > METHOD_THRESH;
+  const showClasses = z > CLASS_THRESH;
+  // Blend factors for smooth transitions
+  const methodBlend = showMethods ? Math.min(1, (z - METHOD_THRESH) / 0.3) : 0;
+  const classBlend = showClasses ? Math.min(1, (z - CLASS_THRESH) / 0.15) : 0;
+
+  if (showMethods) {
+    // === ZOOMED IN: individual methods ===
+
+    // Faint class outlines
+    for (let ci=0;ci<S.classGroups.length;ci++) {
+      const cg=S.classGroups[ci]; if(!cg.children.length) continue;
+      const glow = S.classGlow[ci]||0;
+      ctx.beginPath(); ctx.arc(cg.cx,cg.cy,cg.radius,0,Math.PI*2);
+      ctx.strokeStyle = `rgba(80,70,130,${(0.1+glow*0.1)*methodBlend})`;
+      ctx.lineWidth = 0.5 + glow*0.5;
+      ctx.stroke();
+      if (cg.radius*z > 20) {
+        ctx.fillStyle = `rgba(140,120,200,${(0.25+glow*0.15)*methodBlend})`;
+        ctx.font = '400 8px JetBrains Mono'; ctx.textAlign='center';
+        ctx.fillText(cg.name, cg.cx, cg.cy - cg.radius + 9);
+        ctx.textAlign='start';
+      }
+    }
+
+    // Edges (with object filter dimming)
+    if (S.showEdges) {
+      for (let ei=0;ei<S.edges.length;ei++) {
+        const e = S.edges[ei];
+        if (S.flashEdges[ei] && S.showFlashes) continue; // drawn separately
+        const recent = Math.min(e.recentWeight/10,1);
+        if (recent < 0.05 && e.logWeight < 1) continue;
+        const a = S.nodes[e.src], b = S.nodes[e.dst];
+        const filtered = S.objFilter && !edgePassesFilter(ei);
+        const dimF = filtered ? 0.12 : 1;
+        const alpha = (0.02 + e.logWeight*0.015 + recent*0.4) * dimF;
+        ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
+        ctx.strokeStyle = recent>0.1 ? `rgba(129,140,248,${alpha})` : `rgba(40,42,70,${alpha})`;
+        ctx.lineWidth = 0.2 + e.logWeight*0.15 + recent*2;
+        ctx.stroke();
+        if (recent > 0.4 && !filtered) {
+          ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
+          ctx.strokeStyle = `rgba(129,140,248,${recent*0.05})`;
+          ctx.lineWidth = 8+recent*8; ctx.stroke();
+        }
+      }
+    }
+
+    // Flash trails: persistent dashed skeleton with directional arrowheads
+    if (S.showFlashes) {
+      const flashChain = getCachedFlashChain();
+      const hasChain = flashChain.edges.size > 0;
+
+      for (const [eiStr, fl] of Object.entries(S.flashEdges)) {
+        const ei = +eiStr;
+        const e = S.edges[ei]; if(!e) continue;
+        const a = S.nodes[e.src], b = S.nodes[e.dst];
+        const filtered = S.objFilter && !edgePassesFilter(ei);
+        if (filtered) continue;
+        const isHov = S.hoverFlash === ei;
+        const inChain = hasChain && flashChain.edges.has(ei);
+        const dimmed = hasChain && !inChain; // dim non-chain flashes when a chain is active
+        const baseAlpha = isHov ? 0.7 : inChain ? 0.5 : dimmed ? 0.03 : (0.08 + 0.07 * fl.count);
+        const dx = b.x-a.x, dy = b.y-a.y, d = Math.sqrt(dx*dx+dy*dy);
+        if (d < 1) continue;
+        const ux = dx/d, uy = dy/d;
+
+        // Color: hovered edge is bright, chain edges are warm orange, others are yellow
+        const col = isHov ? '250,204,21' : inChain ? '251,191,36' : '250,204,21';
+
+        // Dashed line
+        ctx.save();
+        ctx.setLineDash(isHov ? [6,3] : inChain ? [5,4] : [4,6]);
+        ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
+        ctx.strokeStyle = `rgba(${col},${baseAlpha})`;
+        ctx.lineWidth = isHov ? 2.2 : inChain ? 1.5 : 0.8;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        // Arrowhead at 70% along the edge (pointing src->dst)
+        if (baseAlpha > 0.04) {
+          const arrowPos = 0.7;
+          const ax = a.x + dx*arrowPos, ay = a.y + dy*arrowPos;
+          const arrowSize = isHov ? 6 : inChain ? 5 : 4;
+          ctx.beginPath();
+          ctx.moveTo(ax + ux*arrowSize, ay + uy*arrowSize);
+          ctx.lineTo(ax - ux*arrowSize*0.5 - uy*arrowSize*0.6, ay - uy*arrowSize*0.5 + ux*arrowSize*0.6);
+          ctx.lineTo(ax - ux*arrowSize*0.5 + uy*arrowSize*0.6, ay - uy*arrowSize*0.5 - ux*arrowSize*0.6);
+          ctx.closePath();
+          ctx.fillStyle = `rgba(${col},${baseAlpha * 1.3})`;
+          ctx.fill();
+        }
+
+        // Glow on hovered or chain edges
+        if (isHov || inChain) {
+          ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
+          ctx.strokeStyle = `rgba(${col},${isHov ? 0.08 : 0.04})`;
+          ctx.lineWidth = isHov ? 12 : 8; ctx.stroke();
+        }
+      }
+
+      // Highlight chain endpoint nodes (the hot "anchor" nodes)
+      if (hasChain) {
+        for (const ni of flashChain.nodes) {
+          const n = S.nodes[ni];
+          if (!n) continue;
+          const isHot = n.hits > S.flashThreshold;
+          // Draw a ring: gold for chain nodes, brighter for hot terminators
+          ctx.beginPath(); ctx.arc(n.x, n.y, n.radius + 3, 0, Math.PI*2);
+          ctx.strokeStyle = isHot
+            ? 'rgba(250,204,21,0.45)'
+            : 'rgba(251,191,36,0.25)';
+          ctx.lineWidth = isHot ? 2 : 1.2;
+          ctx.stroke();
+          // Small dot marker on hot terminators
+          if (isHot) {
+            ctx.beginPath(); ctx.arc(n.x, n.y - n.radius - 5, 2.5, 0, Math.PI*2);
+            ctx.fillStyle = 'rgba(250,204,21,0.6)';
+            ctx.fill();
+          }
+        }
+      }
+    }
+
+    // Particles (with object filter dimming)
+    for (const p of S.particles) {
+      const e=S.edges[p.ei]; if(!e) continue;
+      const a=S.nodes[e.src],b=S.nodes[e.dst];
+      const t=Math.max(0,Math.min(1,p.pos));
+      const px=a.x+(b.x-a.x)*t, py=a.y+(b.y-a.y)*t;
+      let alpha=Math.max(0,1-p.age/p.maxAge);
+      // Dim particles on edges that don't involve the filtered class
+      if (S.objFilter && !edgePassesFilter(p.ei)) { alpha *= 0.08; }
+      const c=PCOL[p.type]||PCOL.line;
+      const sz=p.type==='recursion'?3:p.type==='call'?2.5:2;
+      if(alpha>0.5){ctx.beginPath();ctx.arc(px,py,sz*3,0,Math.PI*2);ctx.fillStyle=`rgba(${c},${alpha*0.1})`;ctx.fill();}
+      if(alpha>0.02){ctx.beginPath();ctx.arc(px,py,sz,0,Math.PI*2);ctx.fillStyle=`rgba(${c},${alpha*0.85})`;ctx.fill();}
+    }
+
+    // Nodes (with object filter dimming)
+    for (let i=0;i<S.nodes.length;i++) {
+      const n=S.nodes[i], glow=S.nodeGlow[i]||0;
+      const isRec=S.recursiveFuncs.has(n.id);
+      const filtered = S.objFilter && !nodePassesFilter(i);
+      const dimF = filtered ? 0.2 : 1;
+
+      // Module nodes: draw as diamond
+      if (n.isModule) {
+        const r = n.radius;
+        if(glow>0.1 && !filtered){
+          ctx.beginPath();ctx.moveTo(n.x,n.y-r-5);ctx.lineTo(n.x+r+5,n.y);ctx.lineTo(n.x,n.y+r+5);ctx.lineTo(n.x-r-5,n.y);ctx.closePath();
+          ctx.fillStyle=`rgba(100,140,200,${glow*0.08*dimF})`;ctx.fill();}
+        ctx.beginPath();ctx.moveTo(n.x,n.y-r);ctx.lineTo(n.x+r,n.y);ctx.lineTo(n.x,n.y+r);ctx.lineTo(n.x-r,n.y);ctx.closePath();
+        const g=Math.min(glow,1);
+        ctx.fillStyle=`rgba(${(15+35*g)*dimF|0},${(20+40*g)*dimF|0},${(40+60*g)*dimF|0},${filtered?0.3:0.85})`;ctx.fill();
+        ctx.strokeStyle=i===S.hoverNode?'rgba(100,160,220,0.8)':glow>0.2?`rgba(100,140,200,${(0.2+glow*0.2)*dimF})`:`rgba(50,60,90,${filtered?0.1:0.3})`;
+        ctx.lineWidth=i===S.hoverNode?2:0.8;ctx.stroke();
+        if(r*z>8){ctx.fillStyle=filtered?'#333':glow>0.3?'#b0d0f0':'#6080a0';
+          const fs=Math.max(6,Math.min(9,r*0.5));ctx.font=`400 ${fs}px JetBrains Mono`;
+          ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(n.displayName,n.x,n.y);
+          ctx.textAlign='start';ctx.textBaseline='alphabetic';}
+        continue;
+      }
+
+      // Body nodes: rounded rect with dashed outline
+      if (n.isBody) {
+        const r = n.radius;
+        if(glow>0.1 && !filtered){ctx.beginPath();ctx.arc(n.x,n.y,r+4+glow*3,0,Math.PI*2);
+          ctx.fillStyle=`rgba(160,120,200,${glow*0.08*dimF})`;ctx.fill();}
+        ctx.beginPath();ctx.arc(n.x,n.y,r,0,Math.PI*2);
+        const g=Math.min(glow,1);
+        ctx.fillStyle=`rgba(${(25+30*g)*dimF|0},${(18+25*g)*dimF|0},${(45+45*g)*dimF|0},${filtered?0.3:0.8})`;ctx.fill();
+        ctx.save();ctx.setLineDash([3,3]);
+        ctx.strokeStyle=i===S.hoverNode?'rgba(192,132,252,0.7)':glow>0.2?`rgba(160,120,200,${(0.25+glow*0.2)*dimF})`:`rgba(60,50,90,${filtered?0.1:0.3})`;
+        ctx.lineWidth=i===S.hoverNode?1.8:0.8;ctx.stroke();ctx.setLineDash([]);ctx.restore();
+        if(r*z>7){ctx.fillStyle=filtered?'#333':glow>0.3?'#d0c0e8':'#8070a0';
+          const fs=Math.max(5,Math.min(8,r*0.45));ctx.font=`400 ${fs}px JetBrains Mono`;
+          ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(n.displayName,n.x,n.y);
+          ctx.textAlign='start';ctx.textBaseline='alphabetic';}
+        continue;
+      }
+
+      // Regular nodes
+      if(glow>0.1 && !filtered){ctx.beginPath();ctx.arc(n.x,n.y,n.radius+4+glow*4,0,Math.PI*2);
+        ctx.fillStyle=isRec?`rgba(232,121,249,${glow*0.1})`:`rgba(129,140,248,${glow*0.1})`;ctx.fill();}
+      ctx.beginPath();ctx.arc(n.x,n.y,n.radius,0,Math.PI*2);
+      const base=isRec?[70,35,80]:[18,18,36],act=isRec?[130,55,150]:[45,50,95],g=Math.min(glow,1);
+      ctx.fillStyle=`rgba(${(base[0]+(act[0]-base[0])*g)*dimF|0},${(base[1]+(act[1]-base[1])*g)*dimF|0},${(base[2]+(act[2]-base[2])*g)*dimF|0},${filtered?0.3:0.88})`;
+      ctx.fill();
+      ctx.strokeStyle=i===S.hoverNode?'rgba(129,140,248,0.8)':glow>0.3&&!filtered?`rgba(129,140,248,${0.15+glow*0.2})`:`rgba(55,58,90,${filtered?0.1:0.25})`;
+      ctx.lineWidth=i===S.hoverNode?2:0.8; ctx.stroke();
+      // Object filter highlight ring
+      if(S.objFilter && nodePassesFilter(i) && !filtered){
+        ctx.beginPath();ctx.arc(n.x,n.y,n.radius+2,0,Math.PI*2);
+        ctx.strokeStyle='rgba(250,204,21,0.25)';ctx.lineWidth=1;ctx.stroke();
+      }
+      if(n.radius*z>8){
+        ctx.fillStyle=filtered?'#333':glow>0.3?'#e2e8f0':'#6668a0';
+        const fs=Math.max(6,Math.min(10,n.radius*0.45));
+        ctx.font=`${glow>0.3?'500':'400'} ${fs}px JetBrains Mono`;
+        ctx.textAlign='center';ctx.textBaseline='middle';
+        let lb=n.displayName||n.name; if(lb.length>18)lb=lb.substring(0,16)+'…';
+        ctx.fillText(lb,n.x,n.y);
+        ctx.textAlign='start';ctx.textBaseline='alphabetic';
+      }
+    }
+
+  } else if (showClasses) {
+    // === MID ZOOM: classes as nodes, standalone funcs visible ===
+
+    // File outlines (faint)
+    for (let fi=0;fi<S.fileGroups.length;fi++) {
+      const fg=S.fileGroups[fi]; if(!fg.children.length) continue;
+      const glow=S.fileGlow[fi]||0;
+      ctx.beginPath(); ctx.arc(fg.cx,fg.cy,fg.radius,0,Math.PI*2);
+      ctx.strokeStyle=`rgba(40,40,70,${(0.15+glow*0.08)*classBlend})`;
+      ctx.lineWidth=0.8; ctx.stroke();
+      if(fg.radius*z>15){
+        ctx.fillStyle=`rgba(100,100,160,${0.3*classBlend})`;
+        ctx.font='500 9px JetBrains Mono';ctx.textAlign='center';
+        ctx.fillText(fg.name,fg.cx,fg.cy-fg.radius+10);ctx.textAlign='start';
+      }
+    }
+
+    // Aggregate edges between classes
+    if (S.showEdges) {
+      const drawn = new Set();
+      for (const e of S.edges) {
+        const sn=S.nodes[e.src], dn=S.nodes[e.dst];
+        // Map to class (or standalone node)
+        const sKey = sn.classIdx>=0 ? `c${sn.classIdx}` : `n${e.src}`;
+        const dKey = dn.classIdx>=0 ? `c${dn.classIdx}` : `n${e.dst}`;
+        if (sKey===dKey) continue;
+        const ek = sKey<dKey ? `${sKey}-${dKey}` : `${dKey}-${sKey}`;
+        if (drawn.has(ek)) continue; drawn.add(ek);
+
+        // Get positions
+        const sx = sn.classIdx>=0 ? S.classGroups[sn.classIdx].cx : sn.x;
+        const sy = sn.classIdx>=0 ? S.classGroups[sn.classIdx].cy : sn.y;
+        const dx = dn.classIdx>=0 ? S.classGroups[dn.classIdx].cx : dn.x;
+        const dy = dn.classIdx>=0 ? S.classGroups[dn.classIdx].cy : dn.y;
+
+        // Sum edge weights between these groups
+        let tw=0, trw=0;
+        for (const e2 of S.edges) {
+          const s2=S.nodes[e2.src].classIdx>=0?`c${S.nodes[e2.src].classIdx}`:`n${e2.src}`;
+          const d2=S.nodes[e2.dst].classIdx>=0?`c${S.nodes[e2.dst].classIdx}`:`n${e2.dst}`;
+          if ((s2===sKey&&d2===dKey)||(s2===dKey&&d2===sKey)) { tw+=e2.weight; trw+=e2.recentWeight; }
+        }
+        const lw = Math.log10(tw+1);
+        const recent = Math.min(trw/10,1);
+        if (recent<0.02 && lw<0.5) continue;
+        const alpha = 0.03+lw*0.03+recent*0.4;
+        ctx.beginPath();ctx.moveTo(sx,sy);ctx.lineTo(dx,dy);
+        ctx.strokeStyle=recent>0.1?`rgba(129,140,248,${alpha})`:`rgba(50,55,85,${alpha})`;
+        ctx.lineWidth=0.5+lw*0.4+recent*3; ctx.stroke();
+      }
+    }
+
+    // Draw class nodes
+    for (let ci=0;ci<S.classGroups.length;ci++) {
+      const cg=S.classGroups[ci]; if(!cg.children.length) continue;
+      const glow=S.classGlow[ci]||0;
+      const hits=getClassAggHits(ci);
+      const r = 15 + Math.log10(hits+1) * 8;
+      const isHov = ci === S.hoverClass;
+
+      if(glow>0.1){ctx.beginPath();ctx.arc(cg.cx,cg.cy,r+6+glow*5,0,Math.PI*2);
+        ctx.fillStyle=`rgba(140,120,220,${glow*0.08})`;ctx.fill();}
+      ctx.beginPath();ctx.arc(cg.cx,cg.cy,r,0,Math.PI*2);
+      const g=Math.min(glow,1);
+      ctx.fillStyle=`rgba(${40+30*g|0},${30+25*g|0},${60+40*g|0},0.85)`;ctx.fill();
+      ctx.strokeStyle=isHov?'rgba(192,132,252,0.8)':glow>0.2?`rgba(140,120,220,${0.2+glow*0.2})`:'rgba(70,60,110,0.3)';
+      ctx.lineWidth=isHov?2:1;ctx.stroke();
+      if(r*z>10){ctx.fillStyle=glow>0.3?'#e2d5f0':'#8878b0';ctx.font=`${glow>0.3?'600':'400'} ${Math.max(8,Math.min(12,r*0.5))}px JetBrains Mono`;
+        ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(cg.name,cg.cx,cg.cy);
+        if(r*z>18&&hits>0){ctx.fillStyle='#666';ctx.font=`300 ${Math.max(7,r*0.35)}px JetBrains Mono`;ctx.fillText(hits.toLocaleString()+'×',cg.cx,cg.cy+r*0.45);}
+        ctx.textAlign='start';ctx.textBaseline='alphabetic';}
+    }
+
+    // Draw standalone function nodes (not in a class)
+    for (const fg of S.fileGroups) {
+      for (const ch of fg.children) {
+        if (ch.type!=='func') continue;
+        const n=S.nodes[ch.idx], glow=S.nodeGlow[ch.idx]||0;
+        const r = Math.max(6, n.radius * 0.7);
+        ctx.beginPath();ctx.arc(n.x,n.y,r,0,Math.PI*2);
+        const g=Math.min(glow,1);
+        ctx.fillStyle=`rgba(${18+30*g|0},${18+30*g|0},${36+60*g|0},0.85)`;ctx.fill();
+        ctx.strokeStyle=glow>0.2?`rgba(129,140,248,${0.15+glow*0.2})`:'rgba(55,58,90,0.25)';
+        ctx.lineWidth=0.8;ctx.stroke();
+        if(r*z>6){ctx.fillStyle=glow>0.3?'#c8c8d0':'#6668a0';ctx.font=`400 ${Math.max(6,Math.min(9,r*0.5))}px JetBrains Mono`;
+          ctx.textAlign='center';ctx.textBaseline='middle';let lb=n.name;if(lb.length>14)lb=lb.substring(0,12)+'…';
+          ctx.fillText(lb,n.x,n.y);ctx.textAlign='start';ctx.textBaseline='alphabetic';}
+      }
+    }
+
+    // Particles (mapped to class centroids for cross-class, hidden for intra-class)
+    for (const p of S.particles) {
+      const e=S.edges[p.ei]; if(!e) continue;
+      const sn=S.nodes[e.src], dn=S.nodes[e.dst];
+      if(sn.classIdx>=0 && dn.classIdx>=0 && sn.classIdx===dn.classIdx) continue;
+      const sx=sn.classIdx>=0?S.classGroups[sn.classIdx].cx:sn.x;
+      const sy=sn.classIdx>=0?S.classGroups[sn.classIdx].cy:sn.y;
+      const dx=dn.classIdx>=0?S.classGroups[dn.classIdx].cx:dn.x;
+      const dy=dn.classIdx>=0?S.classGroups[dn.classIdx].cy:dn.y;
+      const t=Math.max(0,Math.min(1,p.pos));
+      const px=sx+(dx-sx)*t, py=sy+(dy-sy)*t;
+      let alpha=Math.max(0,1-p.age/p.maxAge);
+      if (S.objFilter && !edgePassesFilter(p.ei)) { alpha *= 0.08; }
+      const c=PCOL[p.type]||PCOL.line;
+      if(alpha>0.02){ctx.beginPath();ctx.arc(px,py,2.5,0,Math.PI*2);ctx.fillStyle=`rgba(${c},${alpha*0.8})`;ctx.fill();}
+    }
+
+  } else {
+    // === ZOOMED OUT: file-level ===
+
+    // Aggregate edges between files
+    if (S.showEdges) {
+      const drawn = new Set();
+      for (const e of S.edges) {
+        const sf=S.nodes[e.src].fileIdx, df=S.nodes[e.dst].fileIdx;
+        if(sf===df) continue;
+        const ek=sf<df?`${sf}-${df}`:`${df}-${sf}`;
+        if(drawn.has(ek)) continue; drawn.add(ek);
+        const fga=S.fileGroups[sf], fgb=S.fileGroups[df];
+        let tw=0,trw=0;
+        for (const e2 of S.edges) { if((S.nodes[e2.src].fileIdx===sf&&S.nodes[e2.dst].fileIdx===df)||(S.nodes[e2.src].fileIdx===df&&S.nodes[e2.dst].fileIdx===sf)){tw+=e2.weight;trw+=e2.recentWeight;} }
+        const lw=Math.log10(tw+1), recent=Math.min(trw/10,1);
+        if(recent<0.02&&lw<0.5) continue;
+        ctx.beginPath();ctx.moveTo(fga.cx,fga.cy);ctx.lineTo(fgb.cx,fgb.cy);
+        ctx.strokeStyle=recent>0.1?`rgba(129,140,248,${0.05+lw*0.03+recent*0.3})`:`rgba(50,55,85,${0.03+lw*0.03})`;
+        ctx.lineWidth=0.5+lw*0.5+recent*3;ctx.stroke();
+      }
+    }
+
+    // File nodes
+    for (let fi=0;fi<S.fileGroups.length;fi++) {
+      const fg=S.fileGroups[fi]; if(!fg.children.length) continue;
+      const glow=S.fileGlow[fi]||0;
+      const hits=getFileAggHits(fi);
+      const r = 20 + Math.log10(hits+1) * 10;
+      const isHov = fi === S.hoverFile;
+
+      if(glow>0.1){ctx.beginPath();ctx.arc(fg.cx,fg.cy,r+8+glow*6,0,Math.PI*2);
+        ctx.fillStyle=`rgba(100,100,180,${glow*0.06})`;ctx.fill();}
+      ctx.beginPath();ctx.arc(fg.cx,fg.cy,r,0,Math.PI*2);
+      const g=Math.min(glow,1);
+      ctx.fillStyle=`rgba(${22+25*g|0},${22+25*g|0},${40+40*g|0},0.85)`;ctx.fill();
+      ctx.strokeStyle=isHov?'rgba(100,100,180,0.7)':glow>0.2?`rgba(80,80,150,${0.2+glow*0.15})`:'rgba(50,50,80,0.3)';
+      ctx.lineWidth=isHov?2:1;ctx.stroke();
+      ctx.fillStyle=glow>0.3?'#c0c0e0':'#7778a0';
+      ctx.font=`${glow>0.3?'600':'400'} ${Math.max(9,Math.min(13,r*0.4))}px JetBrains Mono`;
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      let lb=fg.name;if(lb.length>20)lb=lb.substring(0,18)+'…';
+      ctx.fillText(lb,fg.cx,fg.cy);
+      if(hits>0){ctx.fillStyle='#555';ctx.font=`300 ${Math.max(7,r*0.3)}px JetBrains Mono`;ctx.fillText(hits.toLocaleString()+'×',fg.cx,fg.cy+r*0.4);}
+      ctx.textAlign='start';ctx.textBaseline='alphabetic';
+    }
+
+    // Particles mapped to file centroids
+    for (const p of S.particles) {
+      const e=S.edges[p.ei]; if(!e) continue;
+      const sf=S.nodes[e.src].fileIdx, df=S.nodes[e.dst].fileIdx;
+      if(sf===df) continue;
+      const fga=S.fileGroups[sf], fgb=S.fileGroups[df];
+      const t=Math.max(0,Math.min(1,p.pos));
+      const px=fga.cx+(fgb.cx-fga.cx)*t, py=fga.cy+(fgb.cy-fga.cy)*t;
+      const alpha=Math.max(0,1-p.age/p.maxAge);
+      const c=PCOL[p.type]||PCOL.line;
+      ctx.beginPath();ctx.arc(px,py,3,0,Math.PI*2);ctx.fillStyle=`rgba(${c},${alpha*0.7})`;ctx.fill();
+    }
+  }
+
+  ctx.restore();
+
+  // Zoom level indicator
+  const lvl = z > METHOD_THRESH ? 'methods' : z > CLASS_THRESH ? 'classes' : 'files';
+  document.getElementById('zoomlevel').textContent = `zoom: ${z.toFixed(2)} [${lvl}]`;
+
+  // UI updates
+  document.getElementById('se').textContent = S.eventIdx.toLocaleString();
+  document.getElementById('stm').textContent = S.lastT.toFixed(3);
+  document.getElementById('pf').style.width = S.totalEvents>0?(S.eventIdx/S.totalEvents*100)+'%':'0%';
+  if(S.currentPhase) document.getElementById('sph').innerHTML=`phase: <b>${S.currentPhase}</b>`;
+  updateTooltip();
+}
+
+function rr(ctx,x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);ctx.lineTo(x+w,y+h-r);ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);ctx.lineTo(x+r,y+h);ctx.quadraticCurveTo(x,y+h,x,y+h-r);ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);ctx.closePath();}
+
+// ===== TOOLTIP =====
+function updateTooltip() {
+  const tip=document.getElementById('tip');
+  const z=S.zoom;
+  // Update obj filter UI periodically
+  if(S.objClasses.size>0) updateObjFilterUI();
+  if (z > METHOD_THRESH) {
+    // Flash edge tooltip
+    if(S.hoverFlash>=0){
+      const e=S.edges[S.hoverFlash];
+      const fl=S.flashEdges[S.hoverFlash];
+      if(e && fl){
+        const src=S.nodes[e.src], dst=S.nodes[e.dst];
+        const chain=getCachedFlashChain();
+        let html=`<div style="color:#facc15;font-weight:600;font-size:11px">⚡ Flash path</div>`;
+        html+=`<div style="color:#bbb;font-size:10px;margin:3px 0">${src.displayName||src.name} → ${dst.displayName||dst.name}</div>`;
+        html+=`<div style="color:#888;font-size:9px">${fl.count}× traversed</div>`;
+        html+=`<div style="color:#666;font-size:9px">t=${fl.firstT.toFixed(3)}s${fl.count>1?' – '+fl.lastT.toFixed(3)+'s':''}</div>`;
+        html+=`<div style="color:#555;font-size:9px;margin-top:3px">${src.shortFile}</div>`;
+        // Chain summary
+        if (chain.edges.size > 1) {
+          const chainNodes = [...chain.nodes].map(ni=>S.nodes[ni]).filter(Boolean);
+          const hotNodes = chainNodes.filter(n=>n.hits > S.flashThreshold);
+          const coldNodes = chainNodes.filter(n=>n.hits <= S.flashThreshold);
+          html+=`<div style="color:#fbbf24;font-size:9px;margin-top:4px;border-top:1px solid rgba(250,204,21,0.15);padding-top:3px">`;
+          html+=`Chain: ${chain.edges.size} edges, ${chain.nodes.size} nodes</div>`;
+          if(hotNodes.length) html+=`<div style="color:#facc15;font-size:9px">Anchors: ${hotNodes.map(n=>(n.displayName||n.name)).join(' → ')}</div>`;
+          if(coldNodes.length<=8) html+=`<div style="color:#666;font-size:8px">Path: ${coldNodes.map(n=>(n.displayName||n.name)).join(' → ')}</div>`;
+        }
+        tip.innerHTML=html;
+        tip.style.display='block';
+        tip.style.left=Math.min(S.mx+14,window.innerWidth-400)+'px';
+        tip.style.top=Math.min(S.my+14,window.innerHeight-300)+'px';
+        return;
+      }
+    }
+    if(S.hoverNode<0){tip.style.display='none';return;}
+    const n=S.nodes[S.hoverNode];
+    let html='';
+    if (n.isModule) {
+      html+=`<div class="fn" style="color:#6490c8">⬡ ${n.shortFile} (module level)</div>`;
+      html+=`<div style="color:#666;font-size:9px">Top-level code: imports, decorators, class defs, globals</div>`;
+    } else if (n.isBody) {
+      html+=`<div class="fn" style="color:#c084fc">${n.displayName}</div>`;
+      html+=`<div style="color:#666;font-size:9px">Class body execution: class-level attributes, decorators</div>`;
+      if(n.classIdx>=0) html+=`<div class="cl">class ${S.classGroups[n.classIdx].name}</div>`;
+    } else {
+      html+=`<div class="fn">${n.displayName||n.name}()</div>`;
+      if(n.classIdx>=0) html+=`<div class="cl">class ${S.classGroups[n.classIdx].name}</div>`;
+    }
+    html+=`<div style="color:#666;font-size:9px">${n.shortFile}</div>`;
+    html+=`<div class="calls">${n.hits.toLocaleString()} calls</div>`;
+    // Show object types flowing through this node
+    const st=S.selfTypeMap[S.hoverNode];
+    if(st && st.size>0) html+=`<div style="color:#facc15;font-size:9px;margin-top:2px">self types: ${[...st].join(', ')}</div>`;
+    const conns=S.edges.filter(e=>e.src===S.hoverNode||e.dst===S.hoverNode).sort((a,b)=>b.weight-a.weight).slice(0,6);
+    if(conns.length){html+='<div style="color:#555;margin-top:3px;font-size:9px">';
+      for(const e of conns){const o=e.src===S.hoverNode?S.nodes[e.dst]:S.nodes[e.src];const d=e.src===S.hoverNode?'→':'←';
+        html+=`${d} ${o.displayName||o.name} (${e.weight.toLocaleString()}×)<br>`;}html+='</div>';}
+    // Indicate if this is a flash-only node
+    const flashConns=Object.keys(S.flashEdges).filter(ei=>{const e=S.edges[+ei];return e&&(e.src===S.hoverNode||e.dst===S.hoverNode);});
+    if(flashConns.length>0 && n.hits<=S.flashThreshold) html+=`<div style="color:#facc15;font-size:9px;margin-top:2px">⚡ ${flashConns.length} flash connection${flashConns.length>1?'s':''}</div>`;
+    tip.innerHTML=html;
+  } else if (z > CLASS_THRESH) {
+    if(S.hoverClass<0){tip.style.display='none';return;}
+    const cg=S.classGroups[S.hoverClass];
+    const hits=getClassAggHits(S.hoverClass);
+    let html=`<div class="fn">class ${cg.name}</div>`;
+    html+=`<div class="calls">${hits.toLocaleString()} total calls</div>`;
+    html+=`<div style="color:#555;font-size:9px;margin-top:3px">Methods: ${cg.children.map(ni=>S.nodes[ni].name).join(', ')}</div>`;
+    tip.innerHTML=html;
+  } else {
+    if(S.hoverFile<0){tip.style.display='none';return;}
+    const fg=S.fileGroups[S.hoverFile];
+    const hits=getFileAggHits(S.hoverFile);
+    let html=`<div class="fn">${fg.name}</div>`;
+    html+=`<div class="calls">${hits.toLocaleString()} total calls</div>`;
+    const nClasses=fg.children.filter(c=>c.type==='class').length;
+    const nFuncs=fg.children.filter(c=>c.type==='func').length;
+    html+=`<div style="color:#555;font-size:9px">${nClasses} classes, ${nFuncs} standalone functions</div>`;
+    tip.innerHTML=html;
+  }
+  tip.style.display='block';
+  tip.style.left=Math.min(S.mx+14,window.innerWidth-400)+'px';
+  tip.style.top=Math.min(S.my+14,window.innerHeight-300)+'px';
+}
+
+// ===== FLASH CHAIN: walk upstream/downstream from a flash edge =====
+// Returns {edges: Set<edgeIdx>, nodes: Set<nodeIdx>} of the full chain,
+// stopping when hitting a "hot" node (one with hits > flashThreshold,
+// i.e. a loop participant).
+function getFlashChain(hoveredEi) {
+  const chain = {edges: new Set(), nodes: new Set()};
+  if (hoveredEi < 0) return chain;
+  const e = S.edges[hoveredEi];
+  if (!e) return chain;
+  chain.edges.add(hoveredEi);
+  chain.nodes.add(e.src);
+  chain.nodes.add(e.dst);
+
+  // Build adjacency index for flash edges (only need to do this on hover, not every frame)
+  // outgoing[ni] = [{ei, dst}], incoming[ni] = [{ei, src}]
+  const outgoing = {}, incoming = {};
+  for (const eiStr of Object.keys(S.flashEdges)) {
+    const ei = +eiStr, fe = S.edges[ei];
+    if (!fe) continue;
+    if (!outgoing[fe.src]) outgoing[fe.src] = [];
+    outgoing[fe.src].push({ei, ni: fe.dst});
+    if (!incoming[fe.dst]) incoming[fe.dst] = [];
+    incoming[fe.dst].push({ei, ni: fe.src});
+  }
+
+  const isHot = (ni) => S.nodes[ni] && S.nodes[ni].hits > S.flashThreshold;
+
+  // Walk downstream from dst
+  const walkDown = [e.dst];
+  const visitedDown = new Set([e.src, e.dst]);
+  while (walkDown.length > 0) {
+    const ni = walkDown.pop();
+    // If this node is hot, it's a terminator — include but don't continue
+    if (isHot(ni) && ni !== e.dst && ni !== e.src) { chain.nodes.add(ni); continue; }
+    for (const {ei: nei, ni: next} of (outgoing[ni] || [])) {
+      if (visitedDown.has(next)) continue;
+      visitedDown.add(next);
+      chain.edges.add(nei);
+      chain.nodes.add(next);
+      walkDown.push(next);
+    }
+  }
+
+  // Walk upstream from src
+  const walkUp = [e.src];
+  const visitedUp = new Set([e.src, e.dst]);
+  while (walkUp.length > 0) {
+    const ni = walkUp.pop();
+    if (isHot(ni) && ni !== e.src && ni !== e.dst) { chain.nodes.add(ni); continue; }
+    for (const {ei: nei, ni: prev} of (incoming[ni] || [])) {
+      if (visitedUp.has(prev)) continue;
+      visitedUp.add(prev);
+      chain.edges.add(nei);
+      chain.nodes.add(prev);
+      walkUp.push(prev);
+    }
+  }
+
+  return chain;
+}
+
+// Cache: recompute only when hoverFlash changes
+let _flashChainCache = {ei: -1, chain: {edges: new Set(), nodes: new Set()}};
+function getCachedFlashChain() {
+  if (_flashChainCache.ei !== S.hoverFlash) {
+    _flashChainCache.ei = S.hoverFlash;
+    _flashChainCache.chain = S.hoverFlash >= 0 ? getFlashChain(S.hoverFlash) : {edges: new Set(), nodes: new Set()};
+  }
+  return _flashChainCache.chain;
+}
+
+// ===== HIT TESTING =====
+function hitTest(wx,wy) {
+  const z=S.zoom;
+  if (z > METHOD_THRESH) {
+    for(let i=S.nodes.length-1;i>=0;i--){const n=S.nodes[i];if((wx-n.x)**2+(wy-n.y)**2<(n.radius+4)**2) return {type:'node',idx:i};}
+    // Flash edge hit test: check proximity to line segments
+    if (S.showFlashes) {
+      for (const [eiStr] of Object.entries(S.flashEdges)) {
+        const ei=+eiStr, e=S.edges[ei]; if(!e) continue;
+        const a=S.nodes[e.src], b=S.nodes[e.dst];
+        const dx=b.x-a.x, dy=b.y-a.y, d2=dx*dx+dy*dy;
+        if(d2<1) continue;
+        // Project point onto line segment
+        const t=Math.max(0,Math.min(1,((wx-a.x)*dx+(wy-a.y)*dy)/d2));
+        const px=a.x+t*dx, py=a.y+t*dy;
+        const dist2=(wx-px)**2+(wy-py)**2;
+        if(dist2<(6/z)**2) return {type:'flash',idx:ei};
+      }
+    }
+  } else if (z > CLASS_THRESH) {
+    for(let i=S.classGroups.length-1;i>=0;i--){const cg=S.classGroups[i];if(!cg.children.length)continue;
+      const r=15+Math.log10(getClassAggHits(i)+1)*8;if((wx-cg.cx)**2+(wy-cg.cy)**2<(r+4)**2) return {type:'class',idx:i};}
+    // Also check standalone funcs
+    for(const fg of S.fileGroups) for(const ch of fg.children){if(ch.type!=='func')continue;const n=S.nodes[ch.idx];
+      if((wx-n.x)**2+(wy-n.y)**2<(n.radius*0.7+4)**2) return {type:'node',idx:ch.idx};}
+  } else {
+    for(let i=S.fileGroups.length-1;i>=0;i--){const fg=S.fileGroups[i];if(!fg.children.length)continue;
+      const r=20+Math.log10(getFileAggHits(i)+1)*10;if((wx-fg.cx)**2+(wy-fg.cy)**2<(r+4)**2) return {type:'file',idx:i};}
+  }
+  return null;
+}
+
+// ===== INTERACTION =====
+canvas.addEventListener('mousemove', e => {
+  S.mx=e.clientX;S.my=e.clientY-34;
+  if(S.drag){S.cx=S.cx0-(e.clientX-S.dx0)/S.zoom;S.cy=S.cy0-(e.clientY-S.dy0)/S.zoom;}
+  else{const w=s2w(S.mx,S.my);const h=hitTest(w.x,w.y);
+    S.hoverNode=-1;S.hoverClass=-1;S.hoverFile=-1;S.hoverFlash=-1;
+    if(h){if(h.type==='node')S.hoverNode=h.idx;else if(h.type==='class')S.hoverClass=h.idx;else if(h.type==='flash')S.hoverFlash=h.idx;else S.hoverFile=h.idx;}}
+});
+canvas.addEventListener('mousedown', e => {
+  S.drag=true;S.dx0=e.clientX;S.dy0=e.clientY;S.cx0=S.cx;S.cy0=S.cy;
+});
+canvas.addEventListener('mouseup', ()=>S.drag=false);
+canvas.addEventListener('mouseleave', ()=>{S.drag=false;S.hoverNode=-1;S.hoverClass=-1;S.hoverFile=-1;S.hoverFlash=-1;});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  S.zoom=Math.max(0.05,Math.min(8,S.zoom*(e.deltaY>0?0.9:1.1)));
+},{passive:false});
+
+// ===== CONTROLS =====
+function togglePause(){S.paused=!S.paused;document.getElementById('bp').textContent=S.paused?'▶':'⏸';}
+function toggleLayout(){S.dynLayout=!S.dynLayout;document.getElementById('bl').classList.toggle('on',S.dynLayout);}
+function toggleEdges(){S.showEdges=!S.showEdges;document.getElementById('be').classList.toggle('on',S.showEdges);}
+function toggleFlashes(){S.showFlashes=!S.showFlashes;document.getElementById('bf').classList.toggle('on',S.showFlashes);}
+function setObjFilter(v){S.objFilter=v||null;}
+function setFilterMode(mode){
+  S.objFilterMode=mode;
+  const mEl=document.getElementById('fmode_methods'), fEl=document.getElementById('fmode_flows');
+  if(mode==='methods'){
+    mEl.style.color='#818cf8';mEl.style.borderColor='rgba(129,140,248,.3)';mEl.style.background='rgba(129,140,248,.05)';
+    fEl.style.color='#666';fEl.style.borderColor='transparent';fEl.style.background='none';
+  } else {
+    fEl.style.color='#facc15';fEl.style.borderColor='rgba(250,204,21,.3)';fEl.style.background='rgba(250,204,21,.05)';
+    mEl.style.color='#666';mEl.style.borderColor='transparent';mEl.style.background='none';
+  }
+}
+function updateObjFilterUI(){
+  const sel=document.getElementById('objsel');
+  const classes=[...S.objClasses].sort();
+  const cur=sel.value;
+  // Only rebuild if set changed
+  if(sel._lastLen===classes.length) return;
+  sel._lastLen=classes.length;
+  sel.innerHTML='<option value="">all</option>'+classes.map(c=>`<option value="${c}"${c===cur?' selected':''}>${c}</option>`).join('');
+}
+// Check if a node passes the object filter
+function nodePassesFilter(ni){
+  if(!S.objFilter) return true;
+  if(S.objFilterMode === 'methods') {
+    // "methods of": node's self type matches
+    const st=S.selfTypeMap[ni];
+    return st && st.has(S.objFilter);
+  } else {
+    // "flows through": node is an endpoint of an edge carrying this type
+    // (checked via edgePassesFilter; for node dimming, check if ANY edge
+    // touching this node carries the type)
+    for(let ei=0;ei<S.edges.length;ei++){
+      const e=S.edges[ei];
+      if(e.src===ni||e.dst===ni){
+        const at=S.argTypeMap[ei];
+        if(at && at.has(S.objFilter)) return true;
+        // Also pass if the callee's self is this type (methods on the object)
+        const dstSt=S.selfTypeMap[e.dst];
+        if(dstSt && dstSt.has(S.objFilter)) return true;
+      }
+    }
+    return false;
+  }
+}
+function edgePassesFilter(ei){
+  if(!S.objFilter) return true;
+  if(S.objFilterMode === 'methods') {
+    // "methods of": either endpoint is a method of this class
+    const e=S.edges[ei];
+    const srcSt=S.selfTypeMap[e.src], dstSt=S.selfTypeMap[e.dst];
+    return (srcSt && srcSt.has(S.objFilter)) || (dstSt && dstSt.has(S.objFilter));
+  } else {
+    // "flows through": this edge carried an instance of this class as an argument,
+    // OR the callee is a method of this class (self is this type)
+    const e=S.edges[ei];
+    const at=S.argTypeMap[ei];
+    if(at && at.has(S.objFilter)) return true;
+    const dstSt=S.selfTypeMap[e.dst];
+    return dstSt && dstSt.has(S.objFilter);
+  }
+}
+function resetCam(){S.cx=0;S.cy=0;S.zoom=1;}
+function restart(){S.eventIdx=0;S.particles=[];S.callStack=[];S.recursiveFuncs.clear();S.lastT=0;S.currentPhase='';
+  for(const k in S.nodeGlow)delete S.nodeGlow[k];for(const k in S.classGlow)delete S.classGlow[k];for(const k in S.fileGlow)delete S.fileGlow[k];
+  for(const k in S.flashEdges)delete S.flashEdges[k];
+  // Reset edge weights and node hits so replay accumulates from zero
+  for(const e of S.edges){e.weight=0;e.recentWeight=0;e.logWeight=0.3;}
+  for(const n of S.nodes){n.hits=0;n.radius=Math.max(3,n.radius*0.5);}
+  // Keep selfTypeMap and objClasses — they're structural, not playback state.
+  // Just reset the active filter selection.
+  S.objFilter=null;
+  const sel=document.getElementById('objsel');if(sel){sel.value='';}
+  // Reset flash chain cache
+  _flashChainCache={ei:-1,chain:{edges:new Set(),nodes:new Set()}};
+  S.hoverFlash=-1;
+  S.paused=false;document.getElementById('bp').textContent='⏸';}
+document.getElementById('ss').addEventListener('input',e=>{S.speed=Math.pow(10,parseFloat(e.target.value));
+  document.getElementById('sl').textContent=S.speed<10?S.speed.toFixed(1)+'x':Math.round(S.speed)+'x';});
+S.speed=Math.pow(10,1.0);
+
+// ===== MODE =====
+function setMode(mode){S.mode=mode;document.querySelectorAll('#mode span').forEach(el=>el.classList.remove('sel'));
+  document.querySelector(`#mode span[onclick="setMode('${mode}')"]`).classList.add('sel');
+  if(mode==='live')connectWS();else if(S.ws){S.ws.close();S.ws=null;}}
+
+function connectWS(){
+  const connEl=document.getElementById('sconn');connEl.style.display='inline';connEl.style.color='#facc15';connEl.textContent='● connecting...';
+  const ws=new WebSocket('ws://localhost:8765');S.ws=ws;
+  ws.onopen=()=>{S.wsConnected=true;connEl.style.color='#4ade80';connEl.textContent='● live';};
+  ws.onmessage=(e)=>{const msg=JSON.parse(e.data);
+    if(msg.type==='init'){const h=msg.hierarchy||{};
+      if(!Object.keys(h).length&&msg.structure){for(const[fn,st]of Object.entries(msg.structure)){
+        const cls=(st.classes||[]).map(c=>({name:c.name,lineno:c.lineno,end_lineno:c.end_lineno,
+          methods:(st.functions||[]).filter(f=>f.lineno>=c.lineno&&f.lineno<=c.end_lineno).map(f=>f.name)}));
+        const cm=new Set(cls.flatMap(c=>c.methods));
+        h[fn]={classes:cls,standalone_funcs:(st.functions||[]).filter(f=>!cm.has(f.name)).map(f=>f.name),
+          method_owners:Object.fromEntries(cls.flatMap(c=>c.methods.map(m=>[`${c.name}.${m}`,c.name])))};}}
+      Object.assign(S._liveHierarchy,h);}
+    if(msg.type==='done'){if(msg.hierarchy)Object.assign(S._liveHierarchy,msg.hierarchy);
+      connEl.style.color='#818cf8';connEl.textContent='● complete';}
+    if(msg.type==='events'){for(const ev of msg.events)S.events.push({t:ev.t,ev:ev.ev,f:ev.f,l:ev.l,fn:ev.fn,fk:`${ev.f}::${ev.fn}`});
+      S.totalEvents=S.events.length;document.getElementById('st2').textContent=S.totalEvents.toLocaleString();}};
+  ws.onclose=()=>{S.wsConnected=false;connEl.style.color='#f87171';connEl.textContent='● disconnected';
+    if(S.mode==='live')setTimeout(connectWS,3000);};
+  ws.onerror=()=>{connEl.style.color='#f87171';connEl.textContent='● error';};}
+
+// ===== MAIN LOOP =====
+let lastTime=performance.now();
+function frame(now){const dt=Math.min((now-lastTime)/1000,0.05);lastTime=now;
+  processEvents(dt);if(S.dynLayout)layoutStep(dt);render();requestAnimationFrame(frame);}
+
+async function init(){
+  if(!TRACE_DATA){try{const r=await fetch('compact_v3.json');if(r.ok)TRACE_DATA=await r.json();}catch(e){}}
+  if(TRACE_DATA){buildGraph(TRACE_DATA);document.getElementById('st2').textContent=S.totalEvents.toLocaleString();
+    document.getElementById('sn').textContent=S.nodes.length;for(let i=0;i<200;i++)layoutStep(0.016);}
+  else setMode('live');
+  requestAnimationFrame(frame);}
+init();
+</script>
+</body>
+</html>
